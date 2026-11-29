@@ -4,7 +4,7 @@ PixelStream streams a Mac's screen to an iPhone and carries touch, mouse and key
 Small text arrives as exact pixels. A drag or a menu stays responsive on a link of a few megabits per second.
 
 It is a Swift package with three libraries: the codec and transport, the Mac host and the iPhone viewer.
-This is version 0. The numbers below are measured, but the wire format still changes and nobody has used it for long sessions yet.
+This is version 1.0.0. The numbers below are measured. Nobody has used it for long sessions yet.
 
 ## Why video alone is the wrong tool
 
@@ -48,7 +48,7 @@ PixelStream sends synthetic content as exact pixels. It uses hardware HEVC 4:4:4
 Add the package and pick the products you need: `PixelStream` on both sides, `PixelStreamHost` on the Mac, `PixelStreamViewer` on the iPhone.
 
 ```swift
-.package(url: "https://github.com/pardeike/PixelStream.git", branch: "main")
+.package(url: "https://github.com/pardeike/PixelStream.git", from: "1.0.0")
 ```
 
 On the Mac:
@@ -209,7 +209,7 @@ The simulated desktop reads the Sonoma wallpaper from `/System/Library/Desktop P
 - A physical mouse is built on `GCMouse` and not yet tried with a real mouse on an iPhone.
 - iOS handles some keyboard shortcuts itself before an app sees them. The on-screen keyboard has no dictation and no autocorrection here.
 - One host serves one viewer. The stream has no sound.
-- The wire format changes without notice. Host and viewer check that they have the same protocol version.
+- The wire format may change with a new version of the package. Host and viewer check that they have the same protocol version.
 
 ## Licence
 
