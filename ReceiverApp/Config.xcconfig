@@ -1,0 +1,8 @@
+// Signing of the receiver app. Put your own values into a file Local.xcconfig beside this one. Git ignores it.
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   BUNDLE_PREFIX = com.yourname
+//
+// The app's bundle identifier is BUNDLE_PREFIX.pixelstream-receiver.
+BUNDLE_PREFIX = com.example
+#include? "Local.xcconfig"

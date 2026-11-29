@@ -1,0 +1,59 @@
+name: PixelStreamReceiver
+options:
+  deploymentTarget:
+    iOS: "17.4"
+packages:
+  PixelStream:
+    path: ..
+# Team and bundle identifier prefix come from Config.xcconfig and your own Local.xcconfig.
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  PixelStreamReceiver:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: PixelStream
+        product: PixelStream
+      - package: PixelStream
+        product: PixelStreamViewer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).pixelstream-receiver
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: PixelStream
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The app connects to the Mac that streams its screen.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+  PixelStreamReceiverUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    # No target app: the tests open the installed app by its bundle identifier. With a target app, Xcode 27.1 at times
+    # writes its path without ".app" into the test run and then cannot read the app.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).pixelstream-receiver.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PixelStreamReceiver:
+    build:
+      targets:
+        PixelStreamReceiver: all
+        PixelStreamReceiverUITests: [test]
+    run:
+      config: Release
+    test:
+      config: Release
+      targets: [PixelStreamReceiverUITests]
