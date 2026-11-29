@@ -36,6 +36,17 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UIStatusBarHidden: YES
         TARGETED_DEVICE_FAMILY: "1,2"
+  # Runs inside the app's process. The phone needs no UI automation session for it and asks for no passcode.
+  PixelStreamReceiverTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: PixelStreamReceiver
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_PREFIX).pixelstream-receiver.tests
+        GENERATE_INFOPLIST_FILE: YES
   PixelStreamReceiverUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -51,9 +62,10 @@ schemes:
     build:
       targets:
         PixelStreamReceiver: all
+        PixelStreamReceiverTests: [test]
         PixelStreamReceiverUITests: [test]
     run:
       config: Release
     test:
       config: Release
-      targets: [PixelStreamReceiverUITests]
+      targets: [PixelStreamReceiverTests, PixelStreamReceiverUITests]

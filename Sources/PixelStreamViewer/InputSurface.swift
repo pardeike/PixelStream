@@ -189,25 +189,37 @@ public final class InputSurface: UIView, UIKeyInput {
     // MARK: Touch
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let point = touch.location(in: self)
-            run(model.touchBegan(touch.hash, x: point.x, y: point.y, time: touch.timestamp))
-        }
+        for touch in touches { self.touch(.began, id: touch.hash, at: touch.location(in: self), time: touch.timestamp) }
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let point = touch.location(in: self)
-            run(model.touchMoved(touch.hash, x: point.x, y: point.y, time: touch.timestamp))
-        }
+        for touch in touches { self.touch(.moved, id: touch.hash, at: touch.location(in: self), time: touch.timestamp) }
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches { run(model.touchEnded(touch.hash, time: touch.timestamp)) }
+        for touch in touches { self.touch(.ended, id: touch.hash, at: touch.location(in: self), time: touch.timestamp) }
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches { run(model.touchEnded(touch.hash, time: touch.timestamp, cancelled: true)) }
+        for touch in touches { self.touch(.cancelled, id: touch.hash, at: touch.location(in: self), time: touch.timestamp) }
+    }
+
+    /// What a finger did.
+    public enum TouchStep { case began, moved, ended, cancelled }
+
+    /// One step of one finger, as the touch screen reports it. The touch callbacks end here.
+    /// A test that runs inside the app calls it too: such a test needs no UI automation session on the phone.
+    /// - Parameters:
+    ///   - id: The same number for every step of one finger.
+    ///   - point: The finger's place in this view.
+    ///   - time: Seconds on the clock of `ProcessInfo.systemUptime`.
+    public func touch(_ step: TouchStep, id: Int, at point: CGPoint, time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        switch step {
+        case .began: run(model.touchBegan(id, x: point.x, y: point.y, time: time))
+        case .moved: run(model.touchMoved(id, x: point.x, y: point.y, time: time))
+        case .ended: run(model.touchEnded(id, time: time))
+        case .cancelled: run(model.touchEnded(id, time: time, cancelled: true))
+        }
     }
 
     // MARK: Physical mouse
@@ -284,21 +296,24 @@ public final class InputSurface: UIView, UIKeyInput {
     private func keys(_ presses: Set<UIPress>, down: Bool, rest: (Set<UIPress>) -> Void) {
         var other = Set<UIPress>()
         for press in presses {
-            guard let key = press.key else {
-                other.insert(press)
-                continue
-            }
-            let usage = UInt16(key.keyCode.rawValue)
-            let isModifier = (0xE0...0xE7).contains(usage)
-            guard down != heldKeys.contains(usage) else { continue }
-            if down, !isModifier { assume(key.modifierFlags) }
-            if down { heldKeys.insert(usage) } else { heldKeys.remove(usage) }
-            client.send(.key(usage: usage, down: down))
-            // The chord is over: assumed modifiers do not outlive the key they came with.
-            if !down, !isModifier, heldKeys.subtracting(assumed).allSatisfy({ (0xE0...0xE7).contains($0) }) { assume([]) }
+            if let key = press.key { self.key(usage: UInt16(key.keyCode.rawValue), down: down, modifiers: key.modifierFlags) } else { other.insert(press) }
         }
         // A key that UIKit also gets would arrive a second time as text.
         if !other.isEmpty { rest(other) }
+    }
+
+    /// One key of a physical keyboard, as UIKit reports it. The press callbacks end here, and a test inside the app calls it too.
+    /// - Parameters:
+    ///   - usage: The key's USB HID usage.
+    ///   - modifiers: The modifiers that the key event reports as held.
+    public func key(usage: UInt16, down: Bool, modifiers: UIKeyModifierFlags = []) {
+        let isModifier = (0xE0...0xE7).contains(usage)
+        guard down != heldKeys.contains(usage) else { return }
+        if down, !isModifier { assume(modifiers) }
+        if down { heldKeys.insert(usage) } else { heldKeys.remove(usage) }
+        client.send(.key(usage: usage, down: down))
+        // The chord is over: assumed modifiers do not outlive the key they came with.
+        if !down, !isModifier, heldKeys.subtracting(assumed).allSatisfy({ (0xE0...0xE7).contains($0) }) { assume([]) }
         refresh()
     }
 

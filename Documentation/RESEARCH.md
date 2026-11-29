@@ -35,6 +35,8 @@ The [README](../README.md) explains the mechanisms and the commands.
   `PointerModel` has no UIKit, so every gesture is tested on the Mac.
 - **The phone draws the pointer.** The stream carries none. The host's position counts only once it has seen every event the phone sent.
 - **A silent phone releases everything.** A phone with a key or button down reports every 0.3 s. After 1.5 s of silence the host lets go.
+- **Tests on the phone run inside the app.** A unit-test bundle with the app as its host drives `InputSurface` directly.
+  Reason: a UI test needs iOS Automation Mode, and for that the phone can ask for its passcode. Unattended runs then stop.
 - **Not built: per-window capture with composition on the phone.** It needs many capture streams and handles shadows and translucency badly.
 - **Not adopted: software AV1.** SVT-AV1 beat hardware HEVC by about 3 dB luma on scrolling text at 3 Mbit/s.
   It is 4:2:0 only here, costs Mac CPU, and iPhones before the 15 Pro have no hardware decoder.
@@ -67,6 +69,9 @@ Mac: M4 Max, macOS 27.2.1. Phone: iPhone 11 Pro, iOS 27.2.1.
 - quic-go v0.61 has Cubic only and no public hook for another controller. Its datagram send queue holds 32 entries.
 - `NSCursor.currentSystem` gives a command-line process the pointer's picture in 0.4 ms. A picture costs about 2.3 KB once.
 - Network.framework runs DTLS 1.2 with a pre-shared key on both a listener and a connection, with `TLS_PSK_WITH_AES_256_GCM_SHA384`.
+- A UI test on an iPhone with a passcode needs iOS Automation Mode. The phone can ask for the passcode before a session starts.
+  Unanswered, the run fails after 60 s with "Timed out while enabling automation mode". Apple names no way to enter the passcode by script.
+  A test bundle hosted in the app needs no Automation Mode. It ran on the phone while three UI test runners timed out.
 - The phone over cellular and a VPN to the Mac's network: 6.3 % of 300 pings with 1100 bytes were lost and 2.0 % of 100 small ones. Round trips 34 to 969 ms.
 
 ## Results
@@ -107,8 +112,9 @@ The cellular path changes within minutes. Only runs taken back to back compare.
 The cellular datagram rows come from the build that sealed its own packets. The DTLS build is not measured over cellular yet.
 On this Mac through an emulated 3 Mbit/s link with 2 % loss, a scroll had 234 ms median delay with DTLS and 220 ms before, at 31 and 30 updates per second.
 
-Input on the iPhone: eight UI tests (`Scripts/test-input.sh`) sent taps, double taps, held drags, scrolls, a two-finger tap, a pinch, trackpad moves
-and keys of both keyboards to a simulated desktop. Every event arrived as expected.
+Input on the iPhone: eight tests inside the app (`Scripts/test-input.sh`) sent taps, double taps, held drags, scrolls, a two-finger tap, a pinch,
+trackpad moves and keys of both keyboards to a simulated desktop. Every event arrived as expected.
+The same gestures as a UI test, from the touch screen, passed on an earlier build.
 `probe-input` replayed clicks, a scroll, keys, text and key repeat through macOS into its own window.
 Emulated 3 Mbit/s link: the estimate stayed between 2.5 and 3.2 Mbit/s. With 6 % loss, typing had 45 ms median and 71 ms p95 delay.
 The encoder's analysis is single-threaded: about 8 ms for an exact update and 25 ms with a video frame.

@@ -1,7 +1,8 @@
 import XCTest
 
-/// Drives the receiver app on a physical iPhone. `Scripts/test-input.sh` starts the host and checks its input log:
-/// the events of each test below must appear there. The tests run in the order of their names.
+/// Drives the receiver app on a physical iPhone through the touch screen. `Scripts/test-input.sh --ui` starts the host and checks
+/// its input log: the events of each test below must appear there. The tests run in the order of their names.
+/// iOS can ask for the phone's passcode before it lets a UI test start. `ReceiverApp/Tests` holds the same gestures without that need.
 final class InputUITests: XCTestCase {
     private var app: XCUIApplication!
 

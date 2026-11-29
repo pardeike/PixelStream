@@ -186,6 +186,16 @@ Then run `Scripts/test-input.sh`, or `xcodegen generate` in `ReceiverApp` and bu
 
 The simulated desktop reads the Sonoma wallpaper from `/System/Library/Desktop Pictures`. Without that file the results differ.
 
+### Tests on the phone
+
+`Scripts/test-input.sh` needs nobody at the phone.
+Its tests run inside the app's process and hand touches and keys to `InputSurface`, as the touch screen and the keyboard do.
+The events travel the real way to the host, and the script checks the host's log.
+
+A UI test would also cover the way from the touch screen to the view.
+But a UI test needs a UI automation session, and for that iOS can ask for the phone's passcode. No script can enter it.
+`Scripts/test-input.sh --ui` runs the same gestures as a UI test, for when somebody is at the phone.
+
 ## Layout
 
 | Path | Content |
@@ -195,7 +205,7 @@ The simulated desktop reads the Sonoma wallpaper from `/System/Library/Desktop P
 | `Sources/PixelStreamViewer` | Metal renderer, input surface and its SwiftUI view. iOS. |
 | `Sources/PixelStreamLab` | Simulated desktop, workloads and the bake-off. macOS, not a product. |
 | `Sources/pixelstream-lab` | Command line tool for bake-off runs, probes and the live host. |
-| `ReceiverApp` | The iPhone receiver app and its UI test. |
+| `ReceiverApp` | The iPhone receiver app, its tests that run inside the app and the same gestures as a UI test. |
 | `Scripts` | `check.sh`, `live.sh`, the input test, the result summary and the report generator. |
 
 ## Limits
