@@ -67,6 +67,15 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         client.onUpdate = { [weak self] decoder, sequence in self?.updated(decoder, sequence) }
     }
 
+    /// Create a noninteractive picture for a UIKit container. Each renderer owns one canvas.
+    /// The callback runs on the main thread after the first frame appears.
+    @MainActor
+    public func makeCanvasView(imageRect: CGRect? = nil, onFirstFrame: (() -> Void)? = nil) -> MTKView {
+        self.imageRect = imageRect
+        self.onFirstFrame = onFirstFrame
+        return makeView()
+    }
+
     @MainActor
     func makeView() -> MTKView {
         let view = MTKView(frame: .zero, device: device)

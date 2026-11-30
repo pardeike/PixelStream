@@ -17,9 +17,7 @@ public struct StreamCanvas: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> MTKView {
-        renderer.imageRect = imageRect
-        renderer.onFirstFrame = onFirstFrame
-        return renderer.makeView()
+        renderer.makeCanvasView(imageRect: imageRect, onFirstFrame: onFirstFrame)
     }
 
     public func updateUIView(_ view: MTKView, context: Context) {
