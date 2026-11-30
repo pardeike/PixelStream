@@ -22,6 +22,6 @@ let package = Package(
         // Measurement: simulated desktop workloads, the emulated link and the bake-off. macOS only.
         .target(name: "PixelStreamLab", dependencies: ["PixelStream", "PixelStreamHost"], swiftSettings: swift5),
         .executableTarget(name: "pixelstream-lab", dependencies: ["PixelStream", "PixelStreamHost", "PixelStreamLab"], swiftSettings: swift5),
-        .testTarget(name: "PixelStreamTests", dependencies: ["PixelStream", "PixelStreamHost", "PixelStreamLab"], swiftSettings: swift5),
+        .testTarget(name: "PixelStreamTests", dependencies: ["PixelStream", "PixelStreamHost", "PixelStreamLab", "PixelStreamViewer"], swiftSettings: swift5),
     ]
 )

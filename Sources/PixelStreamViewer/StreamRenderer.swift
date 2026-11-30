@@ -32,32 +32,6 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
     /// Called on the main thread when the host announced the stream's size.
     var onConfigured: (() -> Void)?
 
-    private static let shader = """
-    #include <metal_stdlib>
-    using namespace metal;
-    struct Vertex { float4 position [[position]]; float2 uv; };
-    struct Uniforms { float4 rect; float2 maskScale; float hasVideo; float pad; };
-    vertex Vertex vertexMain(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
-        float2 corner = float2(id & 1, id >> 1);
-        Vertex out;
-        out.position = float4(u.rect.xy + corner * u.rect.zw, 0, 1);
-        out.uv = float2(corner.x, 1 - corner.y);
-        return out;
-    }
-    fragment float4 fragmentMain(Vertex in [[stage_in]], constant Uniforms &u [[buffer(0)]],
-                                 texture2d<float> exact [[texture(0)]], texture2d<float> mask [[texture(1)]],
-                                 texture2d<float> luma [[texture(2)]], texture2d<float> chroma [[texture(3)]],
-                                 sampler s [[sampler(0)]], sampler nearest [[sampler(1)]]) {
-        if (u.hasVideo > 0.5 && mask.sample(nearest, in.uv * u.maskScale).r > 0.5) {
-            // Full-range BT.709, as the host encodes it.
-            float y = luma.sample(s, in.uv).r;
-            float2 c = chroma.sample(s, in.uv).rg - 0.5;
-            return float4(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x, 1);
-        }
-        return exact.sample(s, in.uv);
-    }
-    """
-
     /// Takes the client's `onConfig` and `onUpdate` and makes it keep decoded video on the GPU.
     public init(client: LiveClient) {
         self.client = client
@@ -101,7 +75,7 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         var created: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &created)
         let library: MTLLibrary
-        do { library = try device.makeLibrary(source: Self.shader, options: nil) } catch { print("shader: \(error)"); return }
+        do { library = try device.makeLibrary(source: streamShader, options: nil) } catch { print("shader: \(error)"); return }
         let state = MTLRenderPipelineDescriptor()
         state.vertexFunction = library.makeFunction(name: "vertexMain")
         state.fragmentFunction = library.makeFunction(name: "fragmentMain")
@@ -180,13 +154,17 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         if !sequences.isEmpty { arrived.removeAll(keepingCapacity: true) }
         lock.unlock()
         if let exact, let mask, let pipeline {
-            struct Uniforms { var rect: SIMD4<Float>; var maskScale: SIMD2<Float>; var hasVideo: Float; var pad: Float = 0 }
+            struct Uniforms { var rect: SIMD4<Float>; var maskScale: SIMD2<Float>; var hasVideo: Float; var linearSampling: Float }
             let rect = pictureRect(in: size, stream: stream)
             let lumaTexture = luma.flatMap(CVMetalTextureGetTexture), chromaTexture = chroma.flatMap(CVMetalTextureGetTexture)
+            // Past one stream pixel per screen pixel, exact pixels stay hard-edged.
+            let scale = min(rect.width / stream.width, rect.height / stream.height) * view.contentScaleFactor
+            let linearSampling = scale < 1.5
             var uniforms = Uniforms(rect: SIMD4<Float>(Float(rect.minX / size.width * 2 - 1),
                                     Float(1 - rect.maxY / size.height * 2), Float(rect.width / size.width * 2),
                                     Float(rect.height / size.height * 2)), maskScale: maskScale,
-                                    hasVideo: lumaTexture != nil && chromaTexture != nil ? 1 : 0)
+                                    hasVideo: lumaTexture != nil && chromaTexture != nil ? 1 : 0,
+                                    linearSampling: linearSampling ? 1 : 0)
             encoder.setRenderPipelineState(pipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -194,9 +172,7 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
             encoder.setFragmentTexture(mask, index: 1)
             encoder.setFragmentTexture(lumaTexture ?? exact, index: 2)
             encoder.setFragmentTexture(chromaTexture ?? exact, index: 3)
-            // Past one stream pixel per screen pixel, exact pixels stay hard-edged.
-            let scale = min(rect.width / stream.width, rect.height / stream.height) * view.contentScaleFactor
-            encoder.setFragmentSamplerState(scale >= 1.5 ? crisp : smooth, index: 0)
+            encoder.setFragmentSamplerState(linearSampling ? smooth : crisp, index: 0)
             encoder.setFragmentSamplerState(crisp, index: 1)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
