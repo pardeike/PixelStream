@@ -1,9 +1,10 @@
+import Network
 import XCTest
 @testable import PixelStream
 @testable import PixelStreamHost
 @testable import PixelStreamLab
 
-/// A host and viewers on this Mac, over the real transports.
+/// A host and viewers on this Mac, over the standalone transports and a supplied channel.
 final class LiveLinkTests: XCTestCase {
     func testSessionKeyRoundTrip() {
         let key = SessionKey.random()
@@ -16,6 +17,40 @@ final class LiveLinkTests: XCTestCase {
 
     func testOnlyAKeyHolderBecomesTheClientOverDatagrams() throws { try onlyAKeyHolderBecomesTheClient(.datagram) }
     func testOnlyAKeyHolderBecomesTheClientOverTCP() throws { try onlyAKeyHolderBecomesTheClient(.tcp) }
+
+    func testSuppliedChannelStreamsAndReleasesInputOnClose() throws {
+        let source = SingleFrameSource()
+        var config = StreamConfig()
+        config.videoLayer = false
+        let client = LiveClient()
+        let hostChannel = PairedChannel(queue: LiveHost.queue)
+        let clientChannel = PairedChannel(queue: client.queue)
+        hostChannel.peer = clientChannel
+        clientChannel.peer = hostChannel
+        let host = LiveHost(source: source, channel: hostChannel, config: config)
+        let displayed = expectation(description: "The client decodes and acknowledges the supplied channel's picture")
+        let held = expectation(description: "The host receives the key-down")
+        let released = expectation(description: "Closing the supplied channel releases the key")
+        source.onHold = { held.fulfill() }
+        source.onRelease = { released.fulfill() }
+        client.onUpdate = { [weak client] decoder, sequence in
+            XCTAssertEqual(decoder.frame.pixels.pointee, SingleFrameSource.color)
+            client?.presented(sequence)
+        }
+        clientChannel.onSend = { type in
+            if type == .ack { displayed.fulfill() }
+        }
+        try host.start()
+        defer { host.stop() }
+        client.connect(over: clientChannel, drawableWidth: 128, drawableHeight: 128)
+        defer { client.disconnect() }
+        wait(for: [displayed], timeout: 5)
+        client.send(.key(usage: KeyMap.shift, down: true))
+        wait(for: [held], timeout: 2)
+        client.disconnect()
+        wait(for: [released], timeout: 1)
+        XCTAssertFalse(LiveHost.queue.sync { source.holdsInput })
+    }
 
     /// A viewer with the key gets the stream. A viewer with another key gets nothing and does not displace the first one.
     private func onlyAKeyHolderBecomesTheClient(_ transport: LiveTransport) throws {
@@ -54,5 +89,62 @@ final class LiveLinkTests: XCTestCase {
         XCTAssertEqual(holder.queue.sync { holder.stats.verifyFailed }, 0)
         stranger.disconnect()
         holder.disconnect()
+    }
+}
+
+private final class SingleFrameSource: LiveSource {
+    static let color: UInt32 = 0xFF12_3456
+    let width = 128
+    let height = 128
+    let pointScale = 1.0
+    let pointer: (x: Float, y: Float) = (0.5, 0.5)
+    private var frame: PixelFrame? = PixelFrame(width: 128, height: 128, fill: SingleFrameSource.color)
+    private(set) var holdsInput = false
+    var onHold: (() -> Void)?
+    var onRelease: (() -> Void)?
+
+    func next() -> (frame: PixelFrame, hints: FrameHints)? {
+        guard let frame else { return nil }
+        self.frame = nil
+        return (frame, FrameHints())
+    }
+    func cursorShape() -> CursorShape? { nil }
+    func input(_ event: InputEvent) {
+        guard case .key(_, true) = event else { return }
+        holdsInput = true
+        onHold?()
+    }
+    func releaseInput() {
+        guard holdsInput else { return }
+        holdsInput = false
+        onRelease?()
+    }
+}
+
+private final class PairedChannel: MessageChannel {
+    let queue: DispatchQueue
+    weak var peer: PairedChannel?
+    var onMessage: ((LiveMessage, [UInt8]) -> Void)?
+    var onState: ((NWConnection.State) -> Void)?
+    var onSend: ((LiveMessage) -> Void)?
+    private var closed = false
+
+    init(queue: DispatchQueue) { self.queue = queue }
+    func start() { onState?(.ready) }
+    func send(_ type: LiveMessage, _ payload: [UInt8]) {
+        guard !closed, let peer else { return }
+        onSend?(type)
+        peer.queue.async {
+            if !peer.closed { peer.onMessage?(type, payload) }
+        }
+    }
+    func cancel() {
+        close()
+        if let peer { peer.queue.async { peer.close() } }
+    }
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        onState?(.cancelled)
     }
 }

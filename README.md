@@ -4,7 +4,7 @@ PixelStream streams a Mac's screen to an iPhone and carries touch, mouse and key
 Small text arrives as exact pixels. A drag or a menu stays responsive on a link of a few megabits per second.
 
 It is a Swift package with three libraries: the codec and transport, the Mac host and the iPhone viewer.
-This is version 1.0.0. The numbers below are measured. Nobody has used it for long sessions yet.
+This is version 1.1.0. The numbers below are measured. Long sessions remain untested.
 
 ## Why video alone is the wrong tool
 
@@ -45,10 +45,10 @@ PixelStream sends synthetic content as exact pixels. It uses hardware HEVC 4:4:4
 
 ## Use it
 
-Add the package and pick the products you need: `PixelStream` on both sides, `PixelStreamHost` on the Mac, `PixelStreamViewer` on the iPhone.
+Use `PixelStream` on both sides, `PixelStreamHost` on the Mac and `PixelStreamViewer` on the iPhone.
 
 ```swift
-.package(url: "https://github.com/pardeike/PixelStream.git", from: "1.0.0")
+.package(url: "https://github.com/pardeike/PixelStream.git", from: "1.1.0")
 ```
 
 On the Mac:
@@ -91,6 +91,13 @@ struct Screen: View {
 The app needs `NSLocalNetworkUsageDescription` in its Info.plist. `ReceiverApp` is a complete example with a connection form and telemetry.
 
 A host streams anything that implements `LiveSource`. `DisplaySource` captures a display with ScreenCaptureKit.
+
+### Use a connection your app already owns
+
+Use `LiveHost(source:channel:)` on the host and `LiveClient.connect(over:drawableWidth:drawableHeight:)` on the viewer.
+Supply a fresh `MessageChannel` at each end for every stream. Use an authenticated, encrypted connection and deliver complete messages in order.
+Run the host channel on `LiveHost.queue` and the viewer channel on `client.queue`.
+When the stream stops, close its channel and keep any other traffic on your connection running.
 
 ## Input
 

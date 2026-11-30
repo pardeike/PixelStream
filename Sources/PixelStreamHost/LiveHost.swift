@@ -57,8 +57,8 @@ public struct LiveSample: Codable {
 
 /// Serves one viewer: encodes the source at 60 Hz and paces the updates at the rate it measures on the path.
 ///
-/// A viewer becomes the client when its first message arrives. By then the handshake has proved that it holds the key.
-/// A later viewer with the key replaces the earlier one.
+/// The standalone listener admits a viewer after key authentication and a hello message.
+/// A later viewer with the key can replace the active viewer.
 public final class LiveHost {
     /// The queue of every host. Sources get their calls on it.
     public static let queue = DispatchQueue(label: "pixelstream.host", qos: .userInteractive)
@@ -72,9 +72,13 @@ public final class LiveHost {
     var inputs = 0
     var cursorSent: (x: Float, y: Float, applied: UInt32, shape: UInt64)?
     var shapesSent = Set<UInt64>()
-    let key: Data
-    let port: UInt16
-    /// Set it before `start`. The viewer must use the same transport.
+    private enum Endpoint {
+        case listener(port: UInt16, key: Data)
+        case channel(MessageChannel)
+    }
+    private let endpoint: Endpoint
+    private var suppliedChannelStarted = false
+    /// Set it before starting a standalone listener. The viewer must use the same transport.
     public var transport = LiveTransport.datagram
     /// A bottleneck in front of the socket, for measurements on a perfect network. Set it before `start`.
     /// TLS over TCP emulates the rate and the delay only.
@@ -116,21 +120,44 @@ public final class LiveHost {
     /// - Parameters:
     ///   - key: The session key, as from `SessionKey.random()`. The viewer needs the same key.
     ///   - chroma444: Full colour resolution in the video layer. Viewers without a 4:4:4 hardware decoder decode it in software.
-    public init(source: LiveSource, port: UInt16 = 7447, key: Data, config: StreamConfig = StreamConfig(), chroma444: Bool = true) {
+    public convenience init(source: LiveSource, port: UInt16 = 7447, key: Data,
+                            config: StreamConfig = StreamConfig(), chroma444: Bool = true) {
+        self.init(source: source, endpoint: .listener(port: port, key: key), config: config, chroma444: chroma444)
+    }
+
+    /// Serves one viewer on a channel that the caller secures. Create a fresh host and channel
+    /// for each session. The channel's methods and callbacks run on `LiveHost.queue`.
+    public convenience init(source: LiveSource, channel: MessageChannel,
+                            config: StreamConfig = StreamConfig(), chroma444: Bool = true) {
+        self.init(source: source, endpoint: .channel(channel), config: config, chroma444: chroma444)
+    }
+
+    private init(source: LiveSource, endpoint: Endpoint, config: StreamConfig, chroma444: Bool) {
         self.source = source
-        self.port = port
-        self.key = key
+        self.endpoint = endpoint
         self.config = config
         self.chroma444 = chroma444
     }
 
-    /// Starts to listen. The stream starts when a viewer says hello.
+    /// Starts the listener or supplied channel. The stream starts when a viewer says hello.
     public func start() throws {
-        let listener = try NWListener(using: transport == .tcp ? LiveChannel.parameters(key: key) : DatagramChannel.parameters(key: key), on: NWEndpoint.Port(rawValue: port)!)
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-        listener.stateUpdateHandler = { [weak self] state in if case .failed(let error) = state { self?.onEvent?("listener failed: \(error)") } }
-        listener.start(queue: queue)
-        self.listener = listener
+        switch endpoint {
+        case .listener(let port, let key):
+            let parameters = transport == .tcp ? LiveChannel.parameters(key: key) : DatagramChannel.parameters(key: key)
+            let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port)!)
+            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.stateUpdateHandler = { [weak self] state in
+                if case .failed(let error) = state { self?.onEvent?("listener failed: \(error)") }
+            }
+            listener.start(queue: queue)
+            self.listener = listener
+        case .channel(let channel):
+            queue.async { [self] in
+                guard !suppliedChannelStarted else { return }
+                suppliedChannelStarted = true
+                accept(channel, peer: "supplied channel")
+            }
+        }
     }
 
     /// Stops listening, drops the viewer and releases its input.
@@ -138,36 +165,41 @@ public final class LiveHost {
         queue.async { [self] in
             listener?.cancel()
             listener = nil
-            candidates.forEach { $0.cancel() }
+            let waiting = candidates
             candidates.removeAll()
+            waiting.forEach { $0.cancel() }
             dropClient()
         }
     }
 
     private func dropClient() {
-        channel?.cancel()
+        let client = channel
         channel = nil
         timer?.cancel()
         timer = nil
         encoder = nil
         source.releaseInput()
+        client?.cancel()
     }
 
     private func accept(_ connection: NWConnection) {
-        // Anybody can open a connection. It stays a candidate until its first message, which only a holder of the key can send.
         let candidate: MessageChannel = transport == .tcp ? LiveChannel(connection: connection, queue: queue)
             : DatagramChannel(connection: connection, queue: queue, emulation: emulation)
-        // An address that only opens connections cannot grow the list.
+        accept(candidate, peer: String(describing: connection.endpoint))
+    }
+
+    private func accept(_ candidate: MessageChannel, peer: String) {
+        // A candidate stays separate until its first authenticated hello arrives.
         if candidates.count >= 8 { candidates.removeFirst().cancel() }
         candidates.append(candidate)
         candidate.onMessage = { [weak self, weak candidate] type, payload in
             guard let self, let candidate else { return }
             if candidate !== self.channel {
-                guard type == .hello else { return }
+                guard type == .hello, self.candidates.contains(where: { $0 === candidate }) else { return }
                 self.dropClient()
                 self.candidates.removeAll { $0 === candidate }
                 self.channel = candidate
-                self.onEvent?("client connected from \(connection.endpoint)")
+                self.onEvent?("client connected from \(peer)")
             }
             self.handle(type, payload)
         }
@@ -175,11 +207,9 @@ public final class LiveHost {
             guard let self, let candidate else { return }
             switch state {
             case .failed(let error):
-                if candidate === self.channel { self.onEvent?("connection failed: \(error)") }
-                self.candidates.removeAll { $0 === candidate }
+                self.channelEnded(candidate, reason: "connection failed: \(error)")
             case .cancelled:
-                if candidate === self.channel { self.onEvent?("connection closed") }
-                self.candidates.removeAll { $0 === candidate }
+                self.channelEnded(candidate, reason: "connection closed")
             default:
                 break
             }
@@ -187,7 +217,15 @@ public final class LiveHost {
         candidate.start()
     }
 
+    private func channelEnded(_ candidate: MessageChannel, reason: String) {
+        candidates.removeAll { $0 === candidate }
+        guard candidate === channel else { return }
+        dropClient()
+        onEvent?(reason)
+    }
+
     private func handle(_ type: LiveMessage, _ payload: [UInt8]) {
+        guard type == .hello ? encoder == nil : encoder != nil else { return }
         var reader = LiveReader(payload)
         switch type {
         case .hello:
@@ -273,7 +311,10 @@ public final class LiveHost {
             } else {
                 var ping = LiveWriter()
                 ping.f64(now)
-                queue.asyncAfter(deadline: .now() + (linkRate > 0 ? delay : 0)) { channel.send(.ping, ping.bytes) }
+                queue.asyncAfter(deadline: .now() + (linkRate > 0 ? delay : 0)) { [weak self, weak channel] in
+                    guard let self, let channel, self.channel === channel else { return }
+                    channel.send(.ping, ping.bytes)
+                }
             }
         }
         // The datagram transport emulates its own bottleneck. It sends its fragments four times faster than the updates come:
@@ -339,7 +380,8 @@ public final class LiveHost {
                 waitedFor[update.sequence] = (first, datagram.lastSentSequence)
                 if let verify { channel.send(.verify, verify) }
             } else {
-                queue.asyncAfter(deadline: .now() + wait) {
+                queue.asyncAfter(deadline: .now() + wait) { [weak self, weak channel] in
+                    guard let self, let channel, self.channel === channel else { return }
                     channel.send(.update, payload)
                     if let verify { channel.send(.verify, verify) }
                 }

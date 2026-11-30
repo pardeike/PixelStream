@@ -1,7 +1,12 @@
 import Foundation
 import Network
 
-/// What the live host and client need from a link: ordered, complete messages in both directions.
+/// An ordered, reliable channel for complete messages in both directions.
+///
+/// A supplied channel belongs to one streaming session. The caller authenticates and encrypts
+/// the connection before the channel reports `.ready`. The channel runs its methods and
+/// callbacks on the owning host or client queue. It reports `.failed` or `.cancelled` when
+/// either end closes. Cancelling retires only this channel.
 public protocol MessageChannel: AnyObject {
     var onMessage: ((LiveMessage, [UInt8]) -> Void)? { get set }
     var onState: ((NWConnection.State) -> Void)? { get set }

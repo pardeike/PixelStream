@@ -223,18 +223,30 @@ public final class LiveClient {
     ///   - drawableWidth: The viewer's screen in pixels, for the host's log.
     ///   - transport: The host must run the same transport.
     public func connect(host: String, port: UInt16, key: Data, drawableWidth: Int, drawableHeight: Int, transport: LiveTransport = .datagram) {
+        let endpoint = NWEndpoint.Host(host), endpointPort = NWEndpoint.Port(rawValue: port)!
+        let channel: MessageChannel = transport == .datagram
+            ? DatagramChannel(connection: NWConnection(host: endpoint, port: endpointPort, using: DatagramChannel.parameters(key: key)), queue: queue)
+            : LiveChannel(connection: NWConnection(host: endpoint, port: endpointPort, using: LiveChannel.parameters(key: key)), queue: queue)
+        connect(over: channel, drawableWidth: drawableWidth, drawableHeight: drawableHeight)
+    }
+
+    /// Starts a session over a channel that the caller secures. The channel's methods and
+    /// callbacks run on this client's `queue`.
+    public func connect(over channel: MessageChannel, drawableWidth: Int, drawableHeight: Int) {
         inputLock.lock()
         inputCount = 0
         inputLock.unlock()
         queue.async { [self] in
+            retireChannel()
             cursor = nil
             cursorShapes.removeAll()
-            let endpoint = NWEndpoint.Host(host), endpointPort = NWEndpoint.Port(rawValue: port)!
-            let channel: MessageChannel = transport == .datagram
-                ? DatagramChannel(connection: NWConnection(host: endpoint, port: endpointPort, using: DatagramChannel.parameters(key: key)), queue: queue)
-                : LiveChannel(connection: NWConnection(host: endpoint, port: endpointPort, using: LiveChannel.parameters(key: key)), queue: queue)
+            decoder = nil
+            videoDecoder = nil
+            videoBuffer = nil
+            pending.removeAll()
             self.channel = channel
-            channel.onState = { [weak self] state in
+            channel.onState = { [weak self, weak channel] state in
+                guard let self, let channel, self.channel === channel else { return }
                 switch state {
                 case .ready:
                     var hello = LiveWriter()
@@ -242,20 +254,39 @@ public final class LiveClient {
                     hello.u16(drawableWidth)
                     hello.u16(drawableHeight)
                     channel.send(.hello, hello.bytes)
-                    self?.onState?("connected")
-                case .failed(let error): self?.onState?("failed: \(error)")
-                case .waiting(let error): self?.onState?("waiting: \(error)")
-                case .cancelled: self?.onState?("closed")
+                    self.onState?("connected")
+                case .failed(let error):
+                    self.retireChannel()
+                    self.onState?("failed: \(error)")
+                case .waiting(let error): self.onState?("waiting: \(error)")
+                case .cancelled:
+                    self.retireChannel()
+                    self.onState?("closed")
                 default: break
                 }
             }
-            channel.onMessage = { [weak self] type, payload in self?.handle(type, payload) }
+            channel.onMessage = { [weak self, weak channel] type, payload in
+                guard let self, let channel, self.channel === channel else { return }
+                self.handle(type, payload)
+            }
             channel.start()
         }
     }
 
     /// Closes the link. `connect` starts a new session.
-    public func disconnect() { queue.async { [self] in channel?.cancel(); channel = nil } }
+    public func disconnect() {
+        queue.async { [self] in
+            guard channel != nil else { return }
+            retireChannel()
+            onState?("closed")
+        }
+    }
+
+    private func retireChannel() {
+        let previous = channel
+        channel = nil
+        previous?.cancel()
+    }
 
     private func handle(_ type: LiveMessage, _ payload: [UInt8]) {
         var reader = LiveReader(payload)
