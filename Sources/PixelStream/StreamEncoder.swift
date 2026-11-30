@@ -15,9 +15,8 @@ public struct StreamConfig: Sendable {
     public var cacheSlots = 4096
     /// A tile's content enters the cache when something replaces it after it stayed unchanged this long.
     public var saveAfterStableFrames = 6
-    /// A 16-pixel cell is natural when it has more colours than this and no colour fills a quarter of it,
-    /// or when more than the share below of its pixels match neither the left nor the upper neighbour.
-    /// The second rule catches fine noise on a gradient, such as window translucency: few colours, but nothing for a string matcher.
+    /// A cell with more colours than this is natural if no colour fills a quarter of it.
+    /// With fewer colours, use neighbour prediction to catch fine noise such as window translucency.
     public var naturalColours = 24
     public var naturalUnpredicted = 0.45
     public var qpStart = 38
@@ -298,8 +297,8 @@ public final class StreamEncoder {
         if natural[cellIndex] >= 0 { return natural[cellIndex] == 1 }
         let x = (cellIndex % cellColumns) * cell, y = (cellIndex / cellColumns) * cell
         let width = min(cell, grid.width - x), height = min(cell, grid.height - y)
-        // Text and interface graphics keep one dominant colour in a cell and predict well from their neighbours.
-        // Photographs, film and noisy blur have many colours, none of them dominant.
+        // Fine edges can fail neighbour prediction even over a flat background.
+        // Only use that test for low-colour noise.
         var unpredicted = 0, distinct = 0, top = 0
         var colours = [UInt32](repeating: 0, count: 256)
         var counts = [Int](repeating: 0, count: 256)
@@ -320,7 +319,9 @@ public final class StreamEncoder {
             }
         }
         let pixels = width * height
-        let result = (distinct > config.naturalColours && top * 4 < pixels) || Double(unpredicted) > config.naturalUnpredicted * Double(pixels)
+        let result = distinct > config.naturalColours
+            ? top * 4 < pixels
+            : Double(unpredicted) > config.naturalUnpredicted * Double(pixels)
         natural[cellIndex] = result ? 1 : 0
         return result
     }

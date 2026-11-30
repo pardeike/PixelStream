@@ -103,4 +103,32 @@ final class StreamRoundTripTests: XCTestCase {
         XCTAssertEqual(encoder.inexactTiles, 0)
         XCTAssertEqual(decoder.videoTileCount, 0)
     }
+
+    func testFineDetailOnAFlatBackgroundStaysExact() throws {
+        let side = 64
+        let picture = PixelFrame(width: side, height: side, fill: 0xFF20_2428)
+        for y in 0..<side {
+            for x in 0..<side {
+                if y >= 32 {
+                    picture.row(y)[x] = 0xFF44_4440 | UInt32((x + y) % 3)
+                } else if x >= 32 || x % 16 >= 8 {
+                    picture.row(y)[x] = 0xFF00_0000 | UInt32(y * side + x)
+                }
+            }
+        }
+        // All three regions defeat neighbour prediction. The upper left has fine detail
+        // over a flat colour, the upper right has no dominant colour, and the bottom
+        // has noise made out of a few shades.
+        let layer = RawVideoLayer()
+        let encoder = StreamEncoder(width: side, height: side, video: layer)
+        let decoder = StreamDecoder(width: side, height: side, config: StreamConfig(), video: layer)
+        let update = try XCTUnwrap(encoder.encode(picture, budget: 100_000, rate: 1_000_000, timestamp: 0))
+        try decoder.apply(update.bytes)
+
+        for (index, usesVideo) in decoder.isVideo.enumerated() {
+            let flatBackground = index / decoder.cellColumns < 2 && index % decoder.cellColumns < 2
+            XCTAssertEqual(usesVideo, !flatBackground, "Video cell \(index)")
+        }
+        assertEqual(decoder.frame, picture)
+    }
 }
