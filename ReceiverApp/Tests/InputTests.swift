@@ -1,5 +1,7 @@
+import Network
 import PixelStream
 import PixelStreamViewer
+import SwiftUI
 import UIKit
 import XCTest
 
@@ -123,6 +125,32 @@ final class InputTests: XCTestCase {
 
     // MARK: Tests
 
+    @MainActor
+    func test9PassiveCanvasPresentsWithoutTakingKeyboardFocus() throws {
+        let displayed = expectation(description: "The canvas presents a decoded frame")
+        client = LiveClient()
+        renderer = StreamRenderer(client: client)
+        let picture = UIHostingController(rootView: StreamCanvas(renderer: renderer) { displayed.fulfill() })
+        let controller = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        let editor = UITextField(frame: CGRect(x: 20, y: 60, width: 200, height: 44))
+        controller.view.addSubview(editor)
+        window.makeKeyAndVisible()
+        XCTAssertTrue(editor.becomeFirstResponder())
+        controller.addChild(picture)
+        picture.view.frame = controller.view.bounds
+        picture.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        controller.view.insertSubview(picture.view, belowSubview: editor)
+        picture.didMove(toParent: controller)
+        let channel = try PictureChannel()
+        client.connect(over: channel, drawableWidth: 128, drawableHeight: 128)
+        wait(for: [displayed], timeout: 8)
+        XCTAssertTrue(editor.isFirstResponder)
+        XCTAssertEqual(client.inputsSent, 0)
+    }
+
     func test1DirectTap() throws {
         try start(.direct)
         tap(stream(0.25, 0.25))
@@ -217,4 +245,42 @@ final class InputTests: XCTestCase {
         surface.key(usage: KeyMap.left, down: false, modifiers: .shift)
         pause()
     }
+}
+
+/// One exact frame for the passive canvas. No network or real desktop access.
+private final class PictureChannel: MessageChannel {
+    var onMessage: ((LiveMessage, [UInt8]) -> Void)?
+    var onState: ((NWConnection.State) -> Void)?
+    private let configuration: [UInt8]
+    private let update: [UInt8]
+
+    init() throws {
+        let size = 128
+        var codec = StreamConfig()
+        codec.videoLayer = false
+        let encoder = StreamEncoder(width: size, height: size, config: codec)
+        let frame = PixelFrame(width: size, height: size, fill: 0xFF56_3412)
+        let encoded = try XCTUnwrap(encoder.encode(frame, budget: 64_000, rate: 256_000, timestamp: 0))
+        var config = LiveWriter()
+        config.u8(liveProtocolVersion)
+        config.u16(size)
+        config.u16(size)
+        config.u16(codec.tile)
+        config.u16(codec.minBlock)
+        config.u16(codec.cacheSlots)
+        configuration = config.bytes
+        var message = LiveWriter()
+        message.u32(encoded.sequence)
+        message.f64(0)
+        message.bytes += encoded.bytes
+        update = message.bytes
+    }
+
+    func start() { onState?(.ready) }
+    func send(_ type: LiveMessage, _ payload: [UInt8]) {
+        guard type == .hello else { return }
+        onMessage?(.config, configuration)
+        onMessage?(.update, update)
+    }
+    func cancel() {}
 }

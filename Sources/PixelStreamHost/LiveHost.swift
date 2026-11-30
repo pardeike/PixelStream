@@ -55,7 +55,7 @@ public struct LiveSample: Codable {
     public var inputs = 0
 }
 
-/// Serves one viewer: encodes the source at 60 Hz and paces the updates at the rate it measures on the path.
+/// Serves one viewer. The update rate follows the configured ceiling and the measured path.
 ///
 /// The standalone listener admits a viewer after key authentication and a hello message.
 /// A later viewer with the key can replace the active viewer.
@@ -80,6 +80,9 @@ public final class LiveHost {
     private var suppliedChannelStarted = false
     /// Set it before starting a standalone listener. The viewer must use the same transport.
     public var transport = LiveTransport.datagram
+    /// Maximum updates per second, from 1 to 60. Set before starting the host.
+    public var maximumFramesPerSecond = 60
+    private var updateInterval = 1.0 / 60
     /// A bottleneck in front of the socket, for measurements on a perfect network. Set it before `start`.
     /// TLS over TCP emulates the rate and the delay only.
     public var emulation: LinkEmulation?
@@ -260,8 +263,11 @@ public final class LiveHost {
             inFlight.removeAll()
             last = nil
             secondStart = CFAbsoluteTimeGetCurrent()
+            let rate = max(1, min(60, maximumFramesPerSecond))
+            let interval = (1_000_000_000 + rate - 1) / rate
+            updateInterval = Double(interval) / 1_000_000_000
             let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
-            timer.schedule(deadline: .now(), repeating: .nanoseconds(16_666_667), leeway: .microseconds(500))
+            timer.schedule(deadline: .now(), repeating: .nanoseconds(interval), leeway: .microseconds(500))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
@@ -301,7 +307,6 @@ public final class LiveHost {
         sendCursor(now)
         report(now)
         guard let last else { return }
-        let tick = 1.0 / 60
         // The path delay comes from a small round trip while nothing else is on the way. The emulated link delays it like an update.
         if path.inFlightCount == 0, now - lastPing >= 1 {
             lastPing = now
@@ -326,7 +331,7 @@ public final class LiveHost {
         let planning = measured ? Int(path.rate) : Int(pacing)
         let emulated = transport == .tcp && linkRate > 0
         // One update fills the pace until the next update can start. On a slow path that is at least one packet.
-        let period = max(tick, encodeEstimate, min(0.25, 1200 / pacing))
+        let period = max(updateInterval, encodeEstimate, min(0.25, 1200 / pacing))
         let slack = 0.25 * period
         let budget = path.budget(start: now + encodeEstimate, period: period, now: now)
         guard budget >= 300 else { return }

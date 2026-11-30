@@ -6,7 +6,7 @@ import PixelStream
 /// the decoder's buffer, converted in the shader. A mask with one texel per cell selects between the two.
 /// It redraws only when an update arrived or the view changed.
 ///
-/// Create it before the client connects, and show it with `StreamView` or `InputSurface`.
+/// Create it before the client connects. Use `StreamView` for input or `StreamCanvas` for the picture alone.
 public final class StreamRenderer: NSObject, MTKViewDelegate {
     let device = MTLCreateSystemDefaultDevice()!
     private lazy var commands = device.makeCommandQueue()!
@@ -27,6 +27,8 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
     public private(set) var streamSize = CGSize(width: 1, height: 1)
     /// Where the stream sits in the view. The input surface owns it and sets it on the main thread.
     var viewport: Viewport?
+    var imageRect: CGRect?
+    var onFirstFrame: (() -> Void)?
     /// Called on the main thread when the host announced the stream's size.
     var onConfigured: (() -> Void)?
 
@@ -63,6 +65,19 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         client.gpuVideo = true
         client.onConfig = { [weak self] decoder in self?.configure(decoder) }
         client.onUpdate = { [weak self] decoder, sequence in self?.updated(decoder, sequence) }
+    }
+
+    @MainActor
+    func makeView() -> MTKView {
+        let view = MTKView(frame: .zero, device: device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = self
+        view.isUserInteractionEnabled = false
+        self.view = view
+        return view
     }
 
     /// Called on the client queue when the host announced the stream.
@@ -129,29 +144,39 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         DispatchQueue.main.async { [weak self] in self?.view?.setNeedsDisplay() }
     }
 
-    /// The part of a view of this size in points that the stream covers, in normalised device coordinates.
-    func streamRect(in size: CGSize) -> CGRect {
-        guard let viewport, size.width > 0, size.height > 0 else { return CGRect(x: -1, y: -1, width: 2, height: 2) }
-        let origin = viewport.view(fromStream: 0, 0)
-        let width = viewport.scale * viewport.streamWidth, height = viewport.scale * viewport.streamHeight
-        return CGRect(x: origin.x / size.width * 2 - 1, y: 1 - (origin.y + height) / size.height * 2, width: width / size.width * 2, height: height / size.height * 2)
+    private func pictureRect(in size: CGSize, stream: CGSize) -> CGRect {
+        if let imageRect { return imageRect }
+        if let viewport {
+            let origin = viewport.view(fromStream: 0, 0)
+            return CGRect(x: origin.x, y: origin.y, width: viewport.scale * viewport.streamWidth,
+                          height: viewport.scale * viewport.streamHeight)
+        }
+        let scale = min(size.width / stream.width, size.height / stream.height)
+        let width = stream.width * scale, height = stream.height * scale
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     public func draw(in view: MTKView) {
-        lock.lock()
-        let sequences = arrived
-        arrived.removeAll(keepingCapacity: true)
-        let exact = exact, mask = mask, pipeline = pipeline, luma = luma, chroma = chroma, maskScale = maskScale
-        lock.unlock()
-        guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor, let buffer = commands.makeCommandBuffer(),
+        let size = view.bounds.size
+        guard view === self.view, size.width > 0, size.height > 0,
+              let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
+              let buffer = commands.makeCommandBuffer(),
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        lock.lock()
+        let exact = exact, mask = mask, pipeline = pipeline, luma = luma, chroma = chroma, maskScale = maskScale
+        let stream = streamSize
+        let sequences = pipeline != nil && exact != nil && mask != nil ? arrived : []
+        if !sequences.isEmpty { arrived.removeAll(keepingCapacity: true) }
+        lock.unlock()
         if let exact, let mask, let pipeline {
             struct Uniforms { var rect: SIMD4<Float>; var maskScale: SIMD2<Float>; var hasVideo: Float; var pad: Float = 0 }
-            let rect = streamRect(in: view.bounds.size)
+            let rect = pictureRect(in: size, stream: stream)
             let lumaTexture = luma.flatMap(CVMetalTextureGetTexture), chromaTexture = chroma.flatMap(CVMetalTextureGetTexture)
-            var uniforms = Uniforms(rect: SIMD4<Float>(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)), maskScale: maskScale,
+            var uniforms = Uniforms(rect: SIMD4<Float>(Float(rect.minX / size.width * 2 - 1),
+                                    Float(1 - rect.maxY / size.height * 2), Float(rect.width / size.width * 2),
+                                    Float(rect.height / size.height * 2)), maskScale: maskScale,
                                     hasVideo: lumaTexture != nil && chromaTexture != nil ? 1 : 0)
             encoder.setRenderPipelineState(pipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -161,12 +186,21 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
             encoder.setFragmentTexture(lumaTexture ?? exact, index: 2)
             encoder.setFragmentTexture(chromaTexture ?? exact, index: 3)
             // Past one stream pixel per screen pixel, exact pixels stay hard-edged.
-            let scale = (viewport?.scale ?? 0) * Double(view.contentScaleFactor)
+            let scale = min(rect.width / stream.width, rect.height / stream.height) * view.contentScaleFactor
             encoder.setFragmentSamplerState(scale >= 1.5 ? crisp : smooth, index: 0)
             encoder.setFragmentSamplerState(crisp, index: 1)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         encoder.endEncoding()
+        if !sequences.isEmpty, let onFirstFrame {
+            self.onFirstFrame = nil
+            drawable.addPresentedHandler { [weak self, weak view] _ in
+                DispatchQueue.main.async {
+                    guard let view, view.window != nil, self?.view === view else { return }
+                    onFirstFrame()
+                }
+            }
+        }
         buffer.present(drawable)
         buffer.commit()
         for sequence in sequences { client.presented(sequence) }

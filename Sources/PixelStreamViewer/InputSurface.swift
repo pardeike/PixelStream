@@ -44,15 +44,8 @@ public final class InputSurface: UIView, UIKeyInput {
         self.renderer = renderer
         let client = renderer.client
         self.client = client
-        metal = MTKView(frame: .zero, device: renderer.device)
+        metal = renderer.makeView()
         super.init(frame: .zero)
-        metal.colorPixelFormat = .bgra8Unorm
-        metal.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        metal.isPaused = true
-        metal.enableSetNeedsDisplay = true
-        metal.delegate = renderer
-        metal.isUserInteractionEnabled = false
-        renderer.view = metal
         renderer.onConfigured = { [weak self] in self?.fit() }
         addSubview(metal)
         cursorView.isHidden = true
