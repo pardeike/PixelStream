@@ -275,7 +275,18 @@ public final class LiveClient {
 
     /// Closes the link. `connect` starts a new session.
     public func disconnect() {
+        disconnect(discardDecodedFrames: false)
+    }
+
+    /// Closes the link. Discard decoded frames when a renderer retains the last picture.
+    public func disconnect(discardDecodedFrames: Bool) {
         queue.async { [self] in
+            if discardDecodedFrames {
+                decoder = nil
+                videoDecoder = nil
+                videoBuffer = nil
+                pending.removeAll()
+            }
             guard channel != nil else { return }
             retireChannel()
             onState?("closed")

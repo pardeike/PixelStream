@@ -151,6 +151,39 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(client.inputsSent, 0)
     }
 
+    @MainActor
+    func test9ReplacementPresentsUnderThePreviousCanvas() throws {
+        let first = expectation(description: "The original picture presents")
+        let replacement = expectation(description: "The replacement presents below the stopped original")
+        client = LiveClient()
+        renderer = StreamRenderer(client: client)
+        let next = LiveClient()
+        defer { next.disconnect() }
+        let nextRenderer = StreamRenderer(client: next)
+        let controller = UIHostingController(rootView: ZStack {
+            StreamCanvas(renderer: nextRenderer) { replacement.fulfill() }
+            StreamCanvas(renderer: renderer) { first.fulfill() }
+        })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+
+        client.connect(over: try PictureChannel(), drawableWidth: 128, drawableHeight: 128)
+        wait(for: [first], timeout: 8)
+        let retired = expectation(description: "The stopped client releases the decoder and video frame")
+        let previous = try XCTUnwrap(client)
+        previous.disconnect(discardDecodedFrames: true)
+        previous.queue.async {
+            XCTAssertNil(previous.decoder)
+            XCTAssertNil(previous.videoBuffer)
+            retired.fulfill()
+        }
+        wait(for: [retired], timeout: 2)
+        next.connect(over: try PictureChannel(), drawableWidth: 128, drawableHeight: 128)
+        wait(for: [replacement], timeout: 8)
+    }
+
     func test1DirectTap() throws {
         try start(.direct)
         tap(stream(0.25, 0.25))
