@@ -52,6 +52,41 @@ final class LiveLinkTests: XCTestCase {
         XCTAssertFalse(LiveHost.queue.sync { source.holdsInput })
     }
 
+    func testSettledExactPictureStopsEncodingUntilSourceChanges() throws {
+        let source = SingleFrameSource()
+        let client = LiveClient()
+        let hostChannel = PairedChannel(queue: LiveHost.queue)
+        let clientChannel = PairedChannel(queue: client.queue)
+        hostChannel.peer = clientChannel
+        clientChannel.peer = hostChannel
+        var config = StreamConfig()
+        config.videoLayer = false
+        let host = LiveHost(source: source, channel: hostChannel, config: config)
+        host.maximumFramesPerSecond = 30
+        let updated = expectation(description: "The next captured picture is delivered")
+        let nextColor: UInt32 = 0xFF56_3412
+        var settledFrameCount: UInt64?
+        host.onSample = { [weak host] sample in
+            if sample.second == 0 {
+                settledFrameCount = host?.encoder?.frameCounter
+            } else if sample.second == 1 {
+                XCTAssertNotNil(settledFrameCount)
+                XCTAssertEqual(host?.encoder?.frameCounter, settledFrameCount)
+                XCTAssertEqual(sample.updates, 0)
+                source.offer(color: nextColor)
+            }
+        }
+        client.onUpdate = { [weak client] decoder, sequence in
+            if decoder.frame.pixels.pointee == nextColor { updated.fulfill() }
+            client?.presented(sequence)
+        }
+        try host.start()
+        defer { host.stop() }
+        client.connect(over: clientChannel, drawableWidth: 128, drawableHeight: 128)
+        defer { client.disconnect() }
+        wait(for: [updated], timeout: 5)
+    }
+
     /// A viewer with the key gets the stream. A viewer with another key gets nothing and does not displace the first one.
     private func onlyAKeyHolderBecomesTheClient(_ transport: LiveTransport) throws {
         let key = SessionKey.random()
@@ -98,14 +133,20 @@ private final class SingleFrameSource: LiveSource {
     let height = 128
     let pointScale = 1.0
     let pointer: (x: Float, y: Float) = (0.5, 0.5)
-    private var frame: PixelFrame? = PixelFrame(width: 128, height: 128, fill: SingleFrameSource.color)
+    private let frame = PixelFrame(width: 128, height: 128, fill: SingleFrameSource.color)
+    private var hasFrame = true
     private(set) var holdsInput = false
     var onHold: (() -> Void)?
     var onRelease: (() -> Void)?
 
+    func offer(color: UInt32) {
+        frame.fill(PixelRect(x: 0, y: 0, width: width, height: height), color)
+        hasFrame = true
+    }
+
     func next() -> (frame: PixelFrame, hints: FrameHints)? {
-        guard let frame else { return nil }
-        self.frame = nil
+        guard hasFrame else { return nil }
+        hasFrame = false
         return (frame, FrameHints())
     }
     func cursorShape() -> CursorShape? { nil }

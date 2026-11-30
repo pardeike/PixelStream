@@ -240,6 +240,14 @@ public final class StreamEncoder {
     /// Number of tiles that hold at least one pixel that is not the exact newest content.
     public var inexactTiles: Int { (0..<grid.count).filter { worstQuality(grid.rect($0)) > 0 }.count }
 
+    /// After an encode, every tile matches and has waited long enough to be cached on change.
+    package var hasSettledExactPicture: Bool {
+        guard !live.contains(true) else { return false }
+        let minimumStableFrames = max(1, config.saveAfterStableFrames)
+        return stable.allSatisfy { $0 >= minimumStableFrames }
+            && !(0..<grid.count).contains { worstQuality(grid.rect($0)) > 0 }
+    }
+
     /// The tiles that are exact on the client, one bit per tile, and a hash of their pixels.
     /// A client that computes the same hash over its own picture has the Mac's pixels, bit for bit.
     public func verification() -> (bits: [UInt8], hash: UInt64) {

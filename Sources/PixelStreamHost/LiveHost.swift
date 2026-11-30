@@ -104,6 +104,7 @@ public final class LiveHost {
     var encoder: StreamEncoder?
     var timer: DispatchSourceTimer?
     var last: (frame: PixelFrame, hints: FrameHints)?
+    private var exactPictureSettled = false
     var linkFreeAt = 0.0
     var encodeEstimate = 0.0
     var inFlight = [UInt32: Int]()
@@ -262,6 +263,7 @@ public final class LiveHost {
             path = PathEstimator()
             inFlight.removeAll()
             last = nil
+            exactPictureSettled = false
             secondStart = CFAbsoluteTimeGetCurrent()
             let rate = max(1, min(60, maximumFramesPerSecond))
             let interval = (1_000_000_000 + rate - 1) / rate
@@ -303,7 +305,10 @@ public final class LiveHost {
     private func tick() {
         guard let channel, let encoder else { return }
         let now = CFAbsoluteTimeGetCurrent()
-        if let fresh = source.next() { last = fresh }
+        if let fresh = source.next() {
+            last = fresh
+            exactPictureSettled = false
+        }
         sendCursor(now)
         report(now)
         guard let last else { return }
@@ -341,8 +346,13 @@ public final class LiveHost {
         } else {
             guard inFlight.count <= 2 + Int(((transport == .tcp ? delay : 0) * 60).rounded(.up)) else { return }
         }
+        if exactPictureSettled {
+            path.nothingToSend(now: now, slack: slack)
+            return
+        }
         do {
             guard let update = try encoder.encode(last.frame, hints: last.hints, budget: Int(budget), rate: planning, timestamp: now) else {
+                exactPictureSettled = encoder.hasSettledExactPicture
                 path.nothingToSend(now: now, slack: slack)
                 return
             }
