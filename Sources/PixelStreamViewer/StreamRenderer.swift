@@ -194,12 +194,18 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
         if !sequences.isEmpty, let onFirstFrame {
             self.onFirstFrame = nil
-            drawable.addPresentedHandler { [weak self, weak view] _ in
+            let report = { [weak self, weak view] in
                 DispatchQueue.main.async {
                     guard let view, view.window != nil, self?.view === view else { return }
                     onFirstFrame()
                 }
             }
+#if targetEnvironment(simulator)
+            // The Simulator has no drawable presentation callback.
+            buffer.addCompletedHandler { if $0.status == .completed { report() } }
+#else
+            drawable.addPresentedHandler { _ in report() }
+#endif
         }
         buffer.present(drawable)
         buffer.commit()
