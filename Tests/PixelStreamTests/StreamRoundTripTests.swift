@@ -14,6 +14,26 @@ final class RawVideoLayer: VideoLayerEncoding, VideoLayerDecoding {
 }
 
 final class StreamRoundTripTests: XCTestCase {
+    func testHardwareVideoPreservesSDRShadowsAndColourPatches() throws {
+        let colours: [UInt32] = [0xff000000, 0xff101010, 0xff313131, 0xff808080,
+                                 0xffebebeb, 0xffffffff, 0xffc83352, 0xff17ad73, 0xff3754d1]
+        let source = PixelFrame(width: 64 * colours.count, height: 128)
+        for (index, colour) in colours.enumerated() {
+            source.fill(.init(x: index * 64, y: 0, width: 64, height: source.height), colour)
+        }
+        let encoder = try HEVCLayerEncoder(width: source.width, height: source.height)
+        let packet = try encoder.encode(source, qp: 18, timestamp: 1)
+        let decoded = PixelFrame(width: source.width, height: source.height)
+        try HEVCLayerDecoder().decode(packet[...], into: decoded)
+        for (index, colour) in colours.enumerated() {
+            let actual = decoded.row(64)[index * 64 + 32]
+            for shift in [0, 8, 16] {
+                XCTAssertEqual(Int((actual >> shift) & 255), Int((colour >> shift) & 255),
+                               accuracy: 3, "Patch \(index), channel \(shift / 8)")
+            }
+        }
+    }
+
     var seed: UInt64 = 7
     func random() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
 

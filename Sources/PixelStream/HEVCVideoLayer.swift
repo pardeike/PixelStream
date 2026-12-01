@@ -13,7 +13,7 @@ private func wrap(_ frame: PixelFrame) throws -> CVPixelBuffer {
 
 private func tag(_ buffer: CVPixelBuffer) {
     CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
     CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
 }
 
@@ -52,6 +52,9 @@ public final class HEVCLayerEncoder: VideoLayerEncoding {
         func set(_ key: CFString, _ value: Any) { VTSessionSetProperty(created, key: key, value: value as CFTypeRef) }
         // The 4:4:4 profile strings are accepted by the hardware encoder but are not in the SDK headers.
         set(kVTCompressionPropertyKey_ProfileLevel, chroma444 ? "HEVC_Main444_AutoLevel" as CFString : kVTProfileLevel_HEVC_Main_AutoLevel)
+        set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
+        set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB)
+        set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         set(kVTCompressionPropertyKey_RealTime, true)
         set(kVTCompressionPropertyKey_AllowFrameReordering, false)
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, 1_000_000)
@@ -65,6 +68,8 @@ public final class HEVCLayerEncoder: VideoLayerEncoding {
         status = VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transferSession)
         guard status == noErr, let transferSession else { throw StreamError.codec("transfer session \(status)") }
         transfer = transferSession
+        VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
+                             value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         // The encoder emits 4:4:4 only when its input is 4:4:4. With BGRA input it falls back to 4:2:0 silently.
         let format = chroma444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let attributes: [CFString: Any] = [

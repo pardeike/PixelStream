@@ -24,7 +24,8 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
     weak var view: MTKView?
     public let client: LiveClient
     /// The stream's size in pixels, once the host announced it.
-    public private(set) var streamSize = CGSize(width: 1, height: 1)
+    private var configuredSize = CGSize(width: 1, height: 1)
+    public var streamSize: CGSize { lock.withLock { configuredSize } }
     /// Where the stream sits in the view. The input surface owns it and sets it on the main thread.
     var viewport: Viewport?
     var imageRect: CGRect?
@@ -45,15 +46,35 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
     /// The callback runs on the main thread after the first frame appears.
     @MainActor
     public func makeCanvasView(imageRect: CGRect? = nil, onFirstFrame: (() -> Void)? = nil) -> MTKView {
+        makeCanvasView(imageRect: imageRect, drawsAtStreamResolution: false, onFirstFrame: onFirstFrame)
+    }
+
+    /// Keep one Metal drawable pixel per decoded screen pixel on scaled external displays.
+    @MainActor
+    public func makeCanvasView(imageRect: CGRect? = nil, drawsAtStreamResolution: Bool, onFirstFrame: (() -> Void)? = nil) -> MTKView {
         self.imageRect = imageRect
         self.onFirstFrame = onFirstFrame
-        return makeView()
+        let view = makeView()
+        if drawsAtStreamResolution {
+            view.autoResizeDrawable = false
+            let resize = { [weak self, weak view] in
+                guard let self, let view else { return }
+                let size = streamSize
+                guard size.width > 1, view.drawableSize != size else { return }
+                view.drawableSize = size
+                view.setNeedsDisplay()
+            }
+            onConfigured = resize
+            resize()
+        }
+        return view
     }
 
     @MainActor
     func makeView() -> MTKView {
         let view = MTKView(frame: .zero, device: device)
         view.colorPixelFormat = .bgra8Unorm
+        (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.isPaused = true
         view.enableSetNeedsDisplay = true
@@ -96,7 +117,7 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
         pipeline = try? device.makeRenderPipelineState(descriptor: state)
         smooth = smoothState
         crisp = crispState
-        streamSize = CGSize(width: decoder.frame.width, height: decoder.frame.height)
+        configuredSize = CGSize(width: decoder.frame.width, height: decoder.frame.height)
         maskScale = SIMD2<Float>(Float(decoder.frame.width) / Float(decoder.cellColumns * decoder.cell), Float(decoder.frame.height) / Float(rows * decoder.cell))
         lock.unlock()
         DispatchQueue.main.async { [weak self] in self?.onConfigured?() }
@@ -149,7 +170,7 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         lock.lock()
         let exact = exact, mask = mask, pipeline = pipeline, luma = luma, chroma = chroma, maskScale = maskScale
-        let stream = streamSize
+        let stream = configuredSize
         let sequences = pipeline != nil && exact != nil && mask != nil ? arrived : []
         if !sequences.isEmpty { arrived.removeAll(keepingCapacity: true) }
         lock.unlock()
@@ -158,7 +179,8 @@ public final class StreamRenderer: NSObject, MTKViewDelegate {
             let rect = pictureRect(in: size, stream: stream)
             let lumaTexture = luma.flatMap(CVMetalTextureGetTexture), chromaTexture = chroma.flatMap(CVMetalTextureGetTexture)
             // Past one stream pixel per screen pixel, exact pixels stay hard-edged.
-            let scale = min(rect.width / stream.width, rect.height / stream.height) * view.contentScaleFactor
+            let scale = min(rect.width / size.width * CGFloat(drawable.texture.width) / stream.width,
+                            rect.height / size.height * CGFloat(drawable.texture.height) / stream.height)
             let linearSampling = scale < 1.5
             var uniforms = Uniforms(rect: SIMD4<Float>(Float(rect.minX / size.width * 2 - 1),
                                     Float(1 - rect.maxY / size.height * 2), Float(rect.width / size.width * 2),

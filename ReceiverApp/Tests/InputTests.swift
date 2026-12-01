@@ -126,6 +126,22 @@ final class InputTests: XCTestCase {
     // MARK: Tests
 
     @MainActor
+    func testCanvasPreservesCaptureResolutionAndColourSpace() throws {
+        client = LiveClient()
+        renderer = StreamRenderer(client: client)
+        let view = renderer.makeCanvasView(drawsAtStreamResolution: true)
+        view.frame = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let channel = try PictureChannel()
+        client.connect(over: channel, drawableWidth: 64, drawableHeight: 64)
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while view.drawableSize != CGSize(width: 128, height: 128), Date() < deadline { pause(0.02) }
+        XCTAssertEqual(view.drawableSize, CGSize(width: 128, height: 128))
+        XCTAssertFalse(view.autoResizeDrawable)
+        XCTAssertEqual((view.layer as? CAMetalLayer)?.colorspace?.name, CGColorSpace.sRGB)
+        XCTAssertEqual(view.colorPixelFormat, .bgra8Unorm)
+    }
+
+    @MainActor
     func test9PassiveCanvasPresentsWithoutTakingKeyboardFocus() throws {
         let displayed = expectation(description: "The canvas presents a decoded frame")
         client = LiveClient()

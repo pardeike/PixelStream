@@ -35,7 +35,7 @@ fragment float4 fragmentMain(Vertex in [[stage_in]], constant Uniforms &u [[buff
     if (video) {
         // Full-range BT.709, as the host encodes it.
         float y = (seam ? luma.sample(nearest, in.uv) : luma.sample(s, in.uv)).r;
-        float2 c = (seam ? chroma.sample(nearest, in.uv) : chroma.sample(s, in.uv)).rg - 0.5;
+        float2 c = (seam ? chroma.sample(nearest, in.uv) : chroma.sample(s, in.uv)).rg - (128.0 / 255.0);
         return float4(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x, 1);
     }
     return seam ? exact.sample(nearest, in.uv) : exact.sample(s, in.uv);
